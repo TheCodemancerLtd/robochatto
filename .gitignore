@@ -5,3 +5,5 @@ robochatto.env
 robochatto.db
 dist/
 *.egg-info/
+.beans/
+.beans.yml
