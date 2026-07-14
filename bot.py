@@ -143,11 +143,12 @@ def init_db() -> ThreadSafeDB:
             "INSERT OR IGNORE INTO user_tiers (user_login, tier) VALUES (?, ?)",
             [("felix", "admin"), ("hmans", "premium"), ("RoboChatto", "bot"), ("chattobot", "bot")],
         )
-    if db.execute("SELECT COUNT(*) FROM command_tiers").fetchone()[0] == 0:
-        db.executemany(
-            "INSERT OR IGNORE INTO command_tiers (command, tier) VALUES (?, ?)",
-            [("/rc:commands", "basic"), ("/rc:help", "basic"), ("/rc:shrug", "basic"), ("/rc:uptime", "basic"), ("/rc:version", "basic"), ("/rc:prompt", "premium")],
-        )
+    # Idempotent: fills in defaults for any new commands added in later
+    # releases while preserving tiers that admins may have adjusted manually.
+    db.executemany(
+        "INSERT OR IGNORE INTO command_tiers (command, tier) VALUES (?, ?)",
+        [("/rc:commands", "basic"), ("/rc:help", "basic"), ("/rc:shrug", "basic"), ("/rc:uptime", "basic"), ("/rc:version", "basic"), ("/rc:prompt", "premium")],
+    )
     db.commit()
     return ThreadSafeDB(db)
 
