@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import json
 import os
 import signal
@@ -29,6 +30,11 @@ DB_PATH = os.environ.get("ROBOCHATTO_DB", "robochatto.db")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "https://ollama.f3l1x.it")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5")
 
+try:
+    VERSION = importlib.metadata.version("robochatto")
+except importlib.metadata.PackageNotFoundError:
+    VERSION = "unknown"
+
 DEFAULT_BASE_URL = ChattoClient.DEFAULT_BASE_URL
 
 COMMANDS = {
@@ -37,7 +43,7 @@ COMMANDS = {
 }
 
 # Commands that produce a reply (used to decide whether to react/reply at all).
-DYNAMIC_COMMANDS = frozenset({"/rc:commands", "/rc:uptime", "/rc:prompt"})
+DYNAMIC_COMMANDS = frozenset({"/rc:commands", "/rc:uptime", "/rc:version", "/rc:prompt"})
 KNOWN_COMMANDS = DYNAMIC_COMMANDS | frozenset(COMMANDS)
 
 PENDING_REACTION = "hourglass_flowing_sand"
@@ -140,7 +146,7 @@ def init_db() -> ThreadSafeDB:
     if db.execute("SELECT COUNT(*) FROM command_tiers").fetchone()[0] == 0:
         db.executemany(
             "INSERT OR IGNORE INTO command_tiers (command, tier) VALUES (?, ?)",
-            [("/rc:commands", "basic"), ("/rc:help", "basic"), ("/rc:shrug", "basic"), ("/rc:uptime", "basic"), ("/rc:prompt", "premium")],
+            [("/rc:commands", "basic"), ("/rc:help", "basic"), ("/rc:shrug", "basic"), ("/rc:uptime", "basic"), ("/rc:version", "basic"), ("/rc:prompt", "premium")],
         )
     db.commit()
     return ThreadSafeDB(db)
@@ -336,7 +342,7 @@ async def handle_event(
         for command, tier in rows:
             lines.append(f"- `{command}` — {tier}+")
         response = "\n".join(lines)
-    elif cmd_name == "/rc:uptime":
+    elif cmd_name in ("/rc:uptime", "/rc:version"):
         elapsed = int(time.monotonic() - START_TIME)
         days, rem = divmod(elapsed, 86400)
         hours, rem = divmod(rem, 3600)
@@ -350,6 +356,8 @@ async def handle_event(
             parts.append(f"{minutes}m")
         parts.append(f"{seconds}s")
         response = f"Uptime: {' '.join(parts)}"
+        if cmd_name == "/rc:version":
+            response += f"\nVersion: {VERSION}"
     elif cmd_name == "/rc:prompt":
         prompt_text = cmd[len("/rc:prompt"):].strip()
         if not prompt_text:
