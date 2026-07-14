@@ -5,13 +5,27 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/ffeliziani/source/repos/robochatto
-ExecStart=/home/ffeliziani/source/repos/robochatto/.venv/bin/python3 bot.py
+User=robochatto
+Group=robochatto
+WorkingDirectory=/home/robochatto/robochatto
+ExecStart=/home/robochatto/robochatto/.venv/bin/python3 bot.py
+EnvironmentFile=/home/robochatto/robochatto/robochatto.env
+Environment=ROBOCHATTO_DB=/home/robochatto/robochatto/robochatto.db
+Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=10
-EnvironmentFile=/home/ffeliziani/source/repos/robochatto/robochatto.env
-Environment=ROBOCHATTO_DB=/home/ffeliziani/source/repos/robochatto/robochatto.db
-Environment=PYTHONUNBUFFERED=1
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/robochatto/robochatto
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target

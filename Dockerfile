@@ -12,7 +12,7 @@ RUN apt-get update \
 WORKDIR /app
 
 ARG CHATTOLIB_REF=main
-RUN pip install "chattolib @ git+https://github.com/TheCodemancerLtd/chattolib.git@${CHATTOLIB_REF}"
+RUN pip install "chattolib[realtime] @ git+https://github.com/TheCodemancerLtd/chattolib.git@${CHATTOLIB_REF}"
 
 COPY pyproject.toml bot.py ./
 RUN pip install .
