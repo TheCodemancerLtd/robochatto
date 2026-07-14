@@ -273,6 +273,32 @@ def handle_tiers(db: ThreadSafeDB) -> str:
     return "\n".join(lines)
 
 
+_TRAILING_PUNCT_RE = re.compile(r"[.,!?:;]+$")
+
+
+def parse_mention_command(body: str, bot_login: str) -> tuple[str, str] | None:
+    """If `body` contains `@<bot_login>` followed by a command word (anywhere
+    in the text), return `('/rc:<word>', remainder)`. Case-insensitive match
+    on the login; the trailing part is whatever follows the command word.
+
+    Returns None when there is no mention or nothing follows it.
+    """
+    if not bot_login:
+        return None
+    pattern = re.compile(
+        r"@" + re.escape(bot_login) + r"\b\s+(\S+)([\s\S]*)",
+        re.IGNORECASE,
+    )
+    m = pattern.search(body)
+    if m is None:
+        return None
+    word = _TRAILING_PUNCT_RE.sub("", m.group(1)).lower()
+    if not word:
+        return None
+    remainder = m.group(2).strip()
+    return f"/rc:{word}", remainder
+
+
 _DURATION_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
 
 
@@ -428,6 +454,19 @@ async def handle_event(
     cmd = body.strip()
     if not cmd:
         return
+
+    # Two invocation styles are supported:
+    #   1) Slash prefix: `/rc:prompt what's 2+2` (body starts with `/rc:`)
+    #   2) Mention: `hey @RoboChatto prompt what's 2+2` (anywhere in the text)
+    # Mention-form is normalised into slash-form so the rest of the pipeline
+    # dispatches uniformly.
+    if not cmd.startswith("/rc:"):
+        parsed = parse_mention_command(body, me.login)
+        if parsed is None:
+            return
+        mention_cmd_name, remainder = parsed
+        cmd = f"{mention_cmd_name} {remainder}".strip()
+
     cmd_name = cmd.split()[0]
 
     if cmd_name not in KNOWN_COMMANDS:
