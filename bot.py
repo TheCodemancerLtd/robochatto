@@ -36,6 +36,13 @@ COMMANDS = {
     "/rc:shrug": "¯\\_(ツ)_/¯",
 }
 
+# Commands that produce a reply (used to decide whether to react/reply at all).
+DYNAMIC_COMMANDS = frozenset({"/rc:commands", "/rc:uptime", "/rc:prompt"})
+KNOWN_COMMANDS = DYNAMIC_COMMANDS | frozenset(COMMANDS)
+
+PENDING_REACTION = "hourglass_flowing_sand"
+FAILED_REACTION = "x"
+
 
 def load_server_configs() -> list[dict]:
     """Load server configs from env.
@@ -251,9 +258,11 @@ async def handle_event(
 
     room_id = payload.room_id
     event_id = payload.message_event_id
-    thread_root = payload.thread_root_event_id or ""
     if not room_id or not event_id:
         return
+    # Reply in the invocation's thread; if the invocation was top-level, root
+    # a fresh thread at the invocation itself.
+    thread_root = payload.thread_root_event_id or event_id
 
     message = await client.get_message(room_id, event_id)
     if message is None:
@@ -266,6 +275,9 @@ async def handle_event(
         return
     cmd_name = cmd.split()[0]
 
+    if cmd_name not in KNOWN_COMMANDS:
+        return
+
     user_login = login_cache.get(user_id) or ""
     if not user_login:
         member = await client.get_user(user_id=user_id)
@@ -274,6 +286,47 @@ async def handle_event(
             login_cache[user_id] = user_login
         else:
             user_login = "?"
+
+    # Acknowledge the command with an hourglass reaction so the user knows
+    # we're working on it. Cleared on success, replaced with an X on failure.
+    try:
+        await client.add_reaction(room_id, event_id, PENDING_REACTION)
+    except Exception as e:
+        print(f"[{server_name}][{user_login}] {cmd_name} → could not add pending reaction: {e}", flush=True)
+
+    async def clear_pending() -> None:
+        try:
+            await client.remove_reaction(room_id, event_id, PENDING_REACTION)
+        except Exception:
+            pass
+
+    async def mark_failed() -> None:
+        await clear_pending()
+        try:
+            await client.add_reaction(room_id, event_id, FAILED_REACTION)
+        except Exception:
+            pass
+
+    async def reply(body: str) -> bool:
+        try:
+            await client.post_message(
+                room_id,
+                body,
+                in_reply_to=event_id,
+                thread_root_event_id=thread_root,
+            )
+        except Exception as e:
+            print(f"[{server_name}][{user_login}] {cmd_name} → reply failed: {e}", flush=True)
+            await mark_failed()
+            return False
+        await clear_pending()
+        return True
+
+    denied_tier = check_permission(db, cmd_name, user_login)
+    if denied_tier is not None:
+        print(f"[{server_name}][{user_login}] {cmd_name} → denied (requires {denied_tier} tier)", flush=True)
+        await reply(f"Access denied. `{cmd_name}` requires **{denied_tier}** tier or above.")
+        return
 
     if cmd_name == "/rc:commands":
         rows = db.fetchall(
@@ -302,40 +355,21 @@ async def handle_event(
         if not prompt_text:
             response = "Usage: /rc:prompt <your question>"
         else:
-            await client.add_reaction(room_id, event_id, "hourglass_flowing_sand")
             try:
                 response = await query_ollama(prompt_text)
             except Exception as e:
                 print(f"[{server_name}][{user_login}] {cmd_name} → error: {e}", flush=True)
                 response = "Something went wrong."
-            finally:
-                try:
-                    await client.remove_reaction(room_id, event_id, "hourglass_flowing_sand")
-                except Exception:
-                    pass
     else:
-        response = COMMANDS.get(cmd)
-    if response is None:
-        return
+        response = COMMANDS.get(cmd_name)
 
-    denied_tier = check_permission(db, cmd_name, user_login)
-    if denied_tier is not None:
-        print(f"[{server_name}][{user_login}] {cmd_name} → denied (requires {denied_tier} tier)", flush=True)
-        await client.post_message(
-            room_id,
-            f"Access denied. `{cmd_name}` requires **{denied_tier}** tier or above.",
-            in_reply_to=event_id,
-            thread_root_event_id=thread_root,
-        )
+    if response is None:
+        await clear_pending()
         return
 
     print(f"[{server_name}][{user_login}] {cmd} → replying in {room_id}", flush=True)
-    await client.post_message(
-        room_id,
-        response,
-        in_reply_to=event_id,
-        thread_root_event_id=thread_root,
-    )
+    if not await reply(response):
+        return
 
     log_command(
         db,
