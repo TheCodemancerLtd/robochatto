@@ -124,9 +124,14 @@ def init_db() -> ThreadSafeDB:
     db.execute("""
         CREATE TABLE IF NOT EXISTS user_tiers (
             user_login TEXT PRIMARY KEY,
-            tier TEXT NOT NULL REFERENCES tiers(name)
+            tier TEXT NOT NULL REFERENCES tiers(name),
+            expiration TEXT
         )
     """)
+    # Add expiration column to pre-existing databases.
+    cols = {row[1] for row in db.execute("PRAGMA table_info(user_tiers)").fetchall()}
+    if "expiration" not in cols:
+        db.execute("ALTER TABLE user_tiers ADD COLUMN expiration TEXT")
     db.execute("""
         CREATE TABLE IF NOT EXISTS command_tiers (
             command TEXT PRIMARY KEY,
@@ -156,7 +161,9 @@ def init_db() -> ThreadSafeDB:
 def check_permission(db: ThreadSafeDB, command: str, user_login: str) -> str | None:
     """Returns None if allowed, or the required tier name if denied.
 
-    No command_tiers row = open to all. No user_tiers row = treated as basic.
+    No command_tiers row = open to all. No user_tiers row (or an expired
+    one) = treated as basic. Expiration is an ISO 8601 UTC timestamp;
+    NULL means no expiry.
     """
     row = db.fetchone(
         "SELECT t.level, t.name FROM command_tiers ct JOIN tiers t ON t.name = ct.tier WHERE ct.command = ?",
@@ -166,9 +173,11 @@ def check_permission(db: ThreadSafeDB, command: str, user_login: str) -> str | N
         return None
     required_level, required_tier = row
 
+    now = datetime.now(timezone.utc).isoformat()
     row = db.fetchone(
-        "SELECT t.level FROM user_tiers ut JOIN tiers t ON t.name = ut.tier WHERE ut.user_login = ?",
-        (user_login,),
+        "SELECT t.level FROM user_tiers ut JOIN tiers t ON t.name = ut.tier "
+        "WHERE ut.user_login = ? AND (ut.expiration IS NULL OR ut.expiration > ?)",
+        (user_login, now),
     )
     if row is None:
         user_level = db.fetchone("SELECT level FROM tiers WHERE name = 'basic'")[0]
@@ -199,10 +208,12 @@ class ThreadSafeDB:
         with self._lock:
             return self._conn.execute(sql, params).fetchall()
 
-    def execute_commit(self, sql: str, params: tuple = ()) -> None:
+    def execute_commit(self, sql: str, params: tuple = ()) -> int:
+        """Execute + commit under the lock. Returns the statement's rowcount."""
         with self._lock:
-            self._conn.execute(sql, params)
+            cur = self._conn.execute(sql, params)
             self._conn.commit()
+            return cur.rowcount
 
     def close(self) -> None:
         with self._lock:
@@ -457,6 +468,22 @@ async def run_server(config: dict, db: ThreadSafeDB) -> None:
             await asyncio.sleep(10)
 
 
+def user_tier_sweeper(db: ThreadSafeDB, stop_event: threading.Event, interval: float = 60.0) -> None:
+    """Delete expired user_tiers rows on a fixed cadence until stop_event fires."""
+    while not stop_event.is_set():
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            removed = db.execute_commit(
+                "DELETE FROM user_tiers WHERE expiration IS NOT NULL AND expiration <= ?",
+                (now,),
+            )
+            if removed:
+                print(f"[sweeper] Removed {removed} expired tier assignment(s)", flush=True)
+        except Exception as e:
+            print(f"[sweeper] Error: {e}", flush=True)
+        stop_event.wait(interval)
+
+
 def server_thread_main(config: dict, db: ThreadSafeDB, stop_event: threading.Event) -> None:
     """Entry point for a per-server OS thread: owns its own asyncio event loop."""
     name = config["name"]
@@ -514,6 +541,13 @@ def main() -> None:
     signal.signal(signal.SIGTERM, request_stop)
 
     threads: list[threading.Thread] = []
+    sweeper = threading.Thread(
+        target=user_tier_sweeper,
+        args=(db, stop_event),
+        name="user-tier-sweeper",
+        daemon=True,
+    )
+    sweeper.start()
     for cfg in servers:
         t = threading.Thread(
             target=server_thread_main,
