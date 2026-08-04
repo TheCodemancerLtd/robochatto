@@ -7,3 +7,4 @@ dist/
 *.egg-info/
 .beans/
 .beans.yml
+.claude/
