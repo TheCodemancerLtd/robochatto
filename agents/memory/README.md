@@ -62,3 +62,6 @@ Add a one-line pointer to the new file in the [Index](#index) below.
 
 - [beans-tracker](beans-tracker.md) — this project uses the `beans` CLI
   for issue tracking; prefer it over any agent's built-in TODO tooling.
+- [chattolib-bot-key-location](chattolib-bot-key-location.md) — the
+  RoboChatto bot key is not in the repo; ask the user for it before a
+  live smoke test.

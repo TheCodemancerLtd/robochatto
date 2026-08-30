@@ -3,8 +3,14 @@
 title: Track chattolib 0.5.0a5.post1 (bot framework + bot-key auth)
 status: in-progress
 type: task
+priority: normal
 created_at: 2026-08-30T23:50:31Z
-updated_at: 2026-08-30T23:50:31Z
+updated_at: 2026-08-30T23:56:05Z
 ---
 
-Port robochatto from ChattoClient.login(login, password) to the chattolib 0.5 Bot framework (key-based auth, Bot.login/Bot.run). Bump dep pin to >=0.5.0a5.post1 in pyproject.toml and requirements.txt; pin Dockerfile CHATTOLIB_REF to the fixed commit (bb71ccb + adf83ba cross-file stub fix, not yet on main). Smoke test needs the RoboChatto bot key, which is not in the repo.
+Ported robochatto to chattolib 0.5 (Bot framework + bot-key auth); dep pin bumped to >=0.5.0a5.post1; Dockerfile pinned to adf83ba (cross-file stub fix, not yet on chattolib main). Stub-verified all command paths + SIGINT shutdown.
+
+Remaining (needs the user):
+- [ ] Live smoke test: needs the RoboChatto bot key (not in repo — see agents/memory/chattolib-bot-key-location.md) + standalone deploy stopped
+- [ ] Push to origin + f3l1x (or hand the user the commands)
+- [ ] Optional: robochatto version bump + image rebuild

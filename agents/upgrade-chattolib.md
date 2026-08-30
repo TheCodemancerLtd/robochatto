@@ -131,8 +131,31 @@ and `requirements.txt`, and via a git install in the `Dockerfile`.
   `OFFLINE`); it just stops refreshing and the server times it out. So
   the bot will linger in the online list for a bit after you stop it.
 
-- **Realtime events are invalidation-first.** Every event carries only
-  IDs; the handler round-trips to `client.get_message` and
-  `client.get_user` to hydrate. This is by design as of chattolib
-  0.4.2.post1; don't try to read message body or actor login off the
-  event itself.
+- **Realtime events are invalidation-first (pre-0.5 only).** As of
+  chattolib 0.5 the `Bot` framework delivers hydrated
+  `BotMessageEvent`s (full `Message` plus optional actor `User`); the
+  old `stream_events` + `get_message` round-trip is gone. If you ever
+  drop back to the raw `stream_events` API, events carry only IDs and
+  the handler must round-trip through `client.get_message(...)` and
+  `client.get_user(user_id=...)`.
+
+- **chattolib 0.5 is bot-only: there is no password login.**
+  `ChattoClient.login(login, password)` was removed in 0.5.0a4. Bots
+  authenticate with a **key** (`cht_BK_...`) used directly as a bearer
+  token (`Bot.login(key, base_url=...)` or `ChattoClient(token=key)`).
+  RoboChatto's config therefore uses `CHATTO_BOT_KEY` / `"key"` in
+  `ROBOCHATTO_SERVERS` entries — the old `CHATTO_LOGIN`/
+  `CHATTO_PASSWORD` env vars no longer work.
+
+- **The 0.5.0a5 PyPI release has broken cross-file RPC stubs.**
+  `Bot.set_presence` (and ~35 other RPCs whose request message lives in
+  a different proto file than the service) raise `AttributeError` on
+  the 0.5.0a5 stubs. The fix (commit `adf83ba`, version 0.5.0a5.post1)
+  was still on a side branch when this upgrade landed, so the
+  Dockerfile pins `CHATTOLIB_REF=adf83ba` instead of `main`. Re-point
+  to `main` once the fix is merged upstream.
+
+- **The RoboChatto bot key is not in this repo.** For the live smoke
+  test ask the user for the key, and make sure the local
+  `robochatto.env` uses `CHATTO_BOT_KEY` (not the old
+  `CHATTO_LOGIN`/`CHATTO_PASSWORD`) before a foreground run.
