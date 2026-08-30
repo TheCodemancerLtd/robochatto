@@ -11,7 +11,10 @@ RUN apt-get update \
 
 WORKDIR /app
 
-ARG CHATTOLIB_REF=main
+# Pin to the commit that fixes the cross-file RPC stubs (0.5.0a5.post1).
+# Chattolib main is at 0.5.0a5 (bb71ccb) and still ships the broken stubs;
+# move this to `main` once adf83ba is merged upstream.
+ARG CHATTOLIB_REF=adf83ba
 RUN pip install "chattolib[realtime] @ git+https://github.com/TheCodemancerLtd/chattolib.git@${CHATTOLIB_REF}"
 
 COPY pyproject.toml bot.py ./

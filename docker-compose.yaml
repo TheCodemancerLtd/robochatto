@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        CHATTOLIB_REF: main
+        CHATTOLIB_REF: adf83ba
     image: robochatto:0.4.1
     container_name: robochatto
     restart: unless-stopped

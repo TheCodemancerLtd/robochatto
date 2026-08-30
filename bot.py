@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.metadata
 import json
 import os
@@ -19,12 +20,7 @@ from urllib.parse import urlparse
 import httpx
 
 from chattolib import ChattoClient, PresenceStatus, RoomKind, User
-from chattolib.realtime import (
-    ChattoRealtimeCloseError,
-    ChattoRealtimeError,
-    RealtimeEvent,
-    stream_events,
-)
+from chattolib.bot import Bot, BotMessageEvent
 
 START_TIME = time.monotonic()
 DB_PATH = os.environ.get("ROBOCHATTO_DB", "robochatto.db")
@@ -91,7 +87,11 @@ def load_server_configs() -> list[dict]:
     Priority:
     - ROBOCHATTO_SERVERS_FILE: path to a JSON file containing a list of configs
     - ROBOCHATTO_SERVERS: JSON-encoded list of configs
-    - CHATTO_LOGIN / CHATTO_PASSWORD (+ optional CHATTO_BASE_URL): single-server fallback
+    - CHATTO_BOT_KEY (+ optional CHATTO_BASE_URL): single-server fallback
+
+    Each config carries a bot **key** (``cht_BK_...``), used directly as a
+    bearer token — chattolib 0.5 is a bot-only library and there is no
+    username/password login.
     """
     path = os.environ.get("ROBOCHATTO_SERVERS_FILE")
     if path:
@@ -100,14 +100,12 @@ def load_server_configs() -> list[dict]:
     elif os.environ.get("ROBOCHATTO_SERVERS"):
         servers = json.loads(os.environ["ROBOCHATTO_SERVERS"])
     else:
-        login = os.environ.get("CHATTO_LOGIN")
-        password = os.environ.get("CHATTO_PASSWORD")
-        if not login or not password:
+        key = os.environ.get("CHATTO_BOT_KEY")
+        if not key:
             return []
         servers = [{
             "base_url": os.environ.get("CHATTO_BASE_URL", DEFAULT_BASE_URL),
-            "login": login,
-            "password": password,
+            "key": key,
         }]
 
     if not isinstance(servers, list):
@@ -118,16 +116,14 @@ def load_server_configs() -> list[dict]:
         if not isinstance(entry, dict):
             raise ValueError(f"Server config entry must be an object, got: {entry!r}")
         base_url = entry.get("base_url", DEFAULT_BASE_URL)
-        login = entry.get("login")
-        password = entry.get("password")
-        if not login or not password:
-            raise ValueError(f"Server config missing login/password: {entry!r}")
+        key = entry.get("key")
+        if not key:
+            raise ValueError(f"Server config missing bot key: {entry!r}")
         name = entry.get("name") or urlparse(base_url).hostname or base_url
         normalized.append({
             "name": name,
             "base_url": base_url,
-            "login": login,
-            "password": password,
+            "key": key,
         })
     return normalized
 
@@ -419,33 +415,17 @@ async def query_ollama(prompt: str) -> str:
 
 
 async def handle_event(
-    client: ChattoClient,
+    bot: Bot,
     db: ThreadSafeDB,
     server_name: str,
     me: User,
     login_cache: dict[str, str],
     room_is_dm_cache: dict[str, bool],
-    event: RealtimeEvent,
+    event: BotMessageEvent,
 ) -> None:
-    # Realtime events are invalidation signals: fetch the message body to see
-    # if it's a command directed at us.
-    if event.kind != "message_posted":
-        return
-    payload = event.payload
-    if payload is None:
-        return
-
-    user_id = event.actor_id or ""
-    if not user_id or user_id == me.id:
-        # Skip system events and our own posts.
-        return
-
-    room_id = payload.room_id
-    event_id = payload.message_event_id
-    if not room_id or not event_id:
-        return
-
-    message = await client.get_message(room_id, event_id)
+    # The Bot framework delivers already-hydrated message events; the body is
+    # on the event itself.
+    message = event.message
     if message is None:
         return
     body = message.body or ""
@@ -453,6 +433,16 @@ async def handle_event(
         return
     cmd = body.strip()
     if not cmd:
+        return
+
+    user_id = message.actor_id or ""
+    if not user_id or user_id == me.id:
+        # Skip system events and our own posts.
+        return
+
+    room_id = message.room_id
+    event_id = message.id
+    if not room_id or not event_id:
         return
 
     # Two invocation styles are supported:
@@ -478,7 +468,7 @@ async def handle_event(
     # existing thread.
     is_dm = room_is_dm_cache.get(room_id)
     if is_dm is None:
-        room_info = await client.get_room(room_id)
+        room_info = await bot.client.get_room(room_id)
         is_dm = (
             room_info is not None
             and room_info.room is not None
@@ -490,11 +480,11 @@ async def handle_event(
         print(f"[{server_name}] {cmd_name} in non-DM room {room_id} — ignoring", flush=True)
         return
 
-    thread_root = "" if is_dm else (payload.thread_root_event_id or event_id)
+    thread_root = "" if is_dm else (message.thread_root_event_id or event_id)
 
     user_login = login_cache.get(user_id) or ""
     if not user_login:
-        member = await client.get_user(user_id=user_id)
+        member = await bot.client.get_user(user_id=user_id)
         if member and member.user:
             user_login = member.user.login
             login_cache[user_id] = user_login
@@ -504,26 +494,26 @@ async def handle_event(
     # Acknowledge the command with an hourglass reaction so the user knows
     # we're working on it. Cleared on success, replaced with an X on failure.
     try:
-        await client.add_reaction(room_id, event_id, PENDING_REACTION)
+        await bot.react(room_id, event_id, PENDING_REACTION)
     except Exception as e:
         print(f"[{server_name}][{user_login}] {cmd_name} → could not add pending reaction: {e}", flush=True)
 
     async def clear_pending() -> None:
         try:
-            await client.remove_reaction(room_id, event_id, PENDING_REACTION)
+            await bot.unreact(room_id, event_id, PENDING_REACTION)
         except Exception:
             pass
 
     async def mark_failed() -> None:
         await clear_pending()
         try:
-            await client.add_reaction(room_id, event_id, FAILED_REACTION)
+            await bot.react(room_id, event_id, FAILED_REACTION)
         except Exception:
             pass
 
     async def reply(body: str) -> bool:
         try:
-            await client.post_message(
+            await bot.client.post_message(
                 room_id,
                 body,
                 in_reply_to=event_id,
@@ -610,66 +600,56 @@ async def handle_event(
     )
 
 
-async def presence_keepalive(client: ChattoClient, server_name: str) -> None:
-    """Re-send ONLINE presence every 60s to stay visible in the user list."""
-    while True:
-        try:
-            await asyncio.sleep(60)
-            await client.update_presence(PresenceStatus.ONLINE)
-        except Exception as e:
-            print(f"[{server_name}][presence] Error: {e}", flush=True)
-            await asyncio.sleep(10)
-
-
-async def listen_events(
-    client: ChattoClient,
-    db: ThreadSafeDB,
-    server_name: str,
-    me: User,
-) -> None:
-    login_cache: dict[str, str] = {}
-    room_is_dm_cache: dict[str, bool] = {}
-    while True:
-        try:
-            async for event in stream_events(client):
-                await handle_event(client, db, server_name, me, login_cache, room_is_dm_cache, event)
-        except ChattoRealtimeCloseError as e:
-            delay = max(e.retry_after_ms / 1000, 1.0) if e.reconnect else 5.0
-            print(
-                f"[{server_name}][events] Server closed connection ({e.code}: {e.message}). "
-                f"Reconnecting in {delay:.1f}s...",
-                flush=True,
-            )
-            await asyncio.sleep(delay)
-        except ChattoRealtimeError as e:
-            print(f"[{server_name}][events] Realtime error: {e}. Reconnecting in 5s...", flush=True)
-            await asyncio.sleep(5)
-        except Exception as e:
-            print(f"[{server_name}][events] Connection lost: {e}. Reconnecting in 5s...", flush=True)
-            await asyncio.sleep(5)
-
-
 async def run_server(config: dict, db: ThreadSafeDB) -> None:
     """Connect, authenticate, and run the bot loop for a single Chatto server."""
     name = config["name"]
     while True:
         try:
-            print(f"[{name}] Logging in as {config['login']} at {config['base_url']}...", flush=True)
-            client = await ChattoClient.login(
-                config["login"],
-                config["password"],
-                base_url=config["base_url"],
-            )
-            async with client:
-                me = await client.me()
+            print(f"[{name}] Logging in with bot key at {config['base_url']}...", flush=True)
+            bot = await Bot.login(config["key"], base_url=config["base_url"])
+            async with bot:
+                me = bot.user
+                if me is None:
+                    raise RuntimeError(f"[{name}] bot key did not resolve to a user")
                 print(f"[{name}] Logged in as {me.login} (id={me.id})", flush=True)
 
-                await client.update_presence(PresenceStatus.ONLINE)
+                await bot.set_presence(PresenceStatus.ONLINE)
                 print(f"[{name}] Presence set to ONLINE", flush=True)
 
-                async with asyncio.TaskGroup() as tg:
-                    tg.create_task(presence_keepalive(client, name))
-                    tg.create_task(listen_events(client, db, name, me))
+                # Join every room the bot can see, group by group, so command
+                # traffic from any room is visible on the realtime stream.
+                for group in await bot.list_room_groups():
+                    joined = await bot.join_room_group(group.id)
+                    if joined:
+                        print(f"[{name}] Joined group {group.name!r}: {joined}", flush=True)
+                for rws in await bot.list_rooms():
+                    if rws.room is None or rws.viewer_state.is_member:
+                        continue
+                    try:
+                        await bot.join_room(rws.room.id)
+                    except Exception as e:
+                        print(f"[{name}] Could not join room {rws.room.id}: {e}", flush=True)
+
+                login_cache: dict[str, str] = {}
+                room_is_dm_cache: dict[str, bool] = {}
+                bot.on("message", lambda e: handle_event(bot, db, name, me, login_cache, room_is_dm_cache, e))
+
+                # The Bot framework owns the realtime stream: it reconnects
+                # with the last resume cursor, and a fatal close frame raises
+                # out of run() so the outer loop restarts the whole session.
+                stop = asyncio.Event()
+                loop = asyncio.get_running_loop()
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    with contextlib.suppress(NotImplementedError):
+                        loop.add_signal_handler(sig, stop.set)
+                try:
+                    await bot.run(until=stop)
+                finally:
+                    for sig in (signal.SIGINT, signal.SIGTERM):
+                        with contextlib.suppress(NotImplementedError):
+                            loop.remove_signal_handler(sig)
+                if stop.is_set():
+                    break
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -731,7 +711,7 @@ def main() -> None:
     if not servers:
         print(
             "No servers configured. Set ROBOCHATTO_SERVERS (JSON), ROBOCHATTO_SERVERS_FILE, "
-            "or CHATTO_LOGIN/CHATTO_PASSWORD environment variables.",
+            "or CHATTO_BOT_KEY (+ optional CHATTO_BASE_URL) environment variables.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -742,6 +722,8 @@ def main() -> None:
 
     stop_event = threading.Event()
 
+    threads: list[threading.Thread] = []
+
     def request_stop(signum: int, _frame: object) -> None:
         print(f"Received signal {signum}, shutting down...", flush=True)
         stop_event.set()
@@ -749,7 +731,6 @@ def main() -> None:
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
-    threads: list[threading.Thread] = []
     sweeper = threading.Thread(
         target=user_tier_sweeper,
         args=(db, stop_event),
@@ -776,7 +757,7 @@ def main() -> None:
         stop_event.set()
         for t in threads:
             t.join()
-        print("Shutting down (disconnecting sets presence to offline)", flush=True)
+        print("Shutting down (presence times out server-side; no explicit OFFLINE)", flush=True)
         db.close()
 
 
