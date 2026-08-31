@@ -62,7 +62,7 @@ _CONTROL_CHAR_RE = re.compile(
 DEFAULT_BASE_URL = ChattoClient.DEFAULT_BASE_URL
 
 COMMANDS = {
-    "/rc:help": "This is a bot created by Felix (and Claude). Use `/rc:commands` to see available commands.",
+    "/rc:help": "This is a bot created by Felix. Use `/rc:commands` to see available commands.",
     "/rc:shrug": "¯\\_(ツ)_/¯",
 }
 
