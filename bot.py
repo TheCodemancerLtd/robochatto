@@ -616,19 +616,27 @@ async def run_server(config: dict, db: ThreadSafeDB) -> None:
                 await bot.set_presence(PresenceStatus.ONLINE)
                 print(f"[{name}] Presence set to ONLINE", flush=True)
 
-                # Join every room the bot can see, group by group, so command
-                # traffic from any room is visible on the realtime stream.
+                # Join every room the bot can see, group by group. Joining
+                # makes the bot a member; *retaining* the rooms (passed to
+                # bot.run below) is what makes the server project their
+                # timeline events onto the realtime stream. join_room_group
+                # returns only the rooms it newly joined, so the full member
+                # list comes from list_rooms afterwards.
                 for group in await bot.list_room_groups():
                     joined = await bot.join_room_group(group.id)
                     if joined:
                         print(f"[{name}] Joined group {group.name!r}: {joined}", flush=True)
+                retained: list[str] = []
                 for rws in await bot.list_rooms():
-                    if rws.room is None or rws.viewer_state.is_member:
+                    if rws.room is None or not rws.viewer_state.is_member:
                         continue
                     try:
                         await bot.join_room(rws.room.id)
                     except Exception as e:
                         print(f"[{name}] Could not join room {rws.room.id}: {e}", flush=True)
+                        continue
+                    retained.append(rws.room.id)
+                print(f"[{name}] Retaining {len(retained)} rooms on the realtime stream", flush=True)
 
                 login_cache: dict[str, str] = {}
                 room_is_dm_cache: dict[str, bool] = {}
@@ -638,16 +646,16 @@ async def run_server(config: dict, db: ThreadSafeDB) -> None:
                 # with the last resume cursor, and a fatal close frame raises
                 # out of run() so the outer loop restarts the whole session.
                 stop = asyncio.Event()
-                loop = asyncio.get_running_loop()
-                for sig in (signal.SIGINT, signal.SIGTERM):
-                    with contextlib.suppress(NotImplementedError):
-                        loop.add_signal_handler(sig, stop.set)
+                # The per-server thread runs its own event loop, so the
+                # loop-level signal handlers (main-thread only) are not
+                # available; the main thread's signal handlers set stop_event
+                # and the watcher thread below cancels this task instead.
                 try:
-                    await bot.run(until=stop)
+                    await bot.run(until=stop, retained_room_ids=retained)
                 finally:
                     for sig in (signal.SIGINT, signal.SIGTERM):
-                        with contextlib.suppress(NotImplementedError):
-                            loop.remove_signal_handler(sig)
+                        with contextlib.suppress(NotImplementedError, RuntimeError):
+                            asyncio.get_running_loop().remove_signal_handler(sig)
                 if stop.is_set():
                     break
         except asyncio.CancelledError:
