@@ -65,3 +65,6 @@ Add a one-line pointer to the new file in the [Index](#index) below.
 - [chattolib-bot-key-location](chattolib-bot-key-location.md) — the
   RoboChatto bot key is not in the repo; ask the user for it before a
   live smoke test.
+- [bot-run-requires-retained-rooms](bot-run-requires-retained-rooms.md) —
+  chattolib 0.5 `Bot.run()` needs `retained_room_ids` or the bot never
+  receives message events; joining alone is not enough.
