@@ -8,3 +8,4 @@ dist/
 .beans/
 .beans.yml
 .claude/
+.env.felixbot

@@ -421,6 +421,7 @@ async def handle_event(
     me: User,
     login_cache: dict[str, str],
     room_is_dm_cache: dict[str, bool],
+    seen_event_ids: set[str],
     event: BotMessageEvent,
 ) -> None:
     # The Bot framework delivers already-hydrated message events; the body is
@@ -435,14 +436,20 @@ async def handle_event(
     if not cmd:
         return
 
+    # Dedup: the server replays retained timeline events on (re)connect.
+    # Skip any event ID we've already processed.
+    event_id = message.id
+    if not event_id or event_id in seen_event_ids:
+        return
+    seen_event_ids.add(event_id)
+
     user_id = message.actor_id or ""
     if not user_id or user_id == me.id:
         # Skip system events and our own posts.
         return
 
     room_id = message.room_id
-    event_id = message.id
-    if not room_id or not event_id:
+    if not room_id:
         return
 
     # Two invocation styles are supported:
@@ -640,7 +647,8 @@ async def run_server(config: dict, db: ThreadSafeDB) -> None:
 
                 login_cache: dict[str, str] = {}
                 room_is_dm_cache: dict[str, bool] = {}
-                bot.on("message", lambda e: handle_event(bot, db, name, me, login_cache, room_is_dm_cache, e))
+                seen_event_ids: set[str] = set()
+                bot.on("message", lambda e: handle_event(bot, db, name, me, login_cache, room_is_dm_cache, seen_event_ids, e))
 
                 # The Bot framework owns the realtime stream: it reconnects
                 # with the last resume cursor, and a fatal close frame raises
