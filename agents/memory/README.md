@@ -66,5 +66,5 @@ Add a one-line pointer to the new file in the [Index](#index) below.
   RoboChatto bot key is not in the repo; ask the user for it before a
   live smoke test.
 - [bot-run-requires-retained-rooms](bot-run-requires-retained-rooms.md) —
-  chattolib 0.5 `Bot.run()` needs `retained_room_ids` or the bot never
-  receives message events; joining alone is not enough.
+  how `Bot.run()` puts a room's timeline events on the stream; version-dependent
+  (a5 needed `retained_room_ids`, b4+ is membership-based).

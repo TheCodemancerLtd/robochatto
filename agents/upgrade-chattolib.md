@@ -147,13 +147,15 @@ and `requirements.txt`, and via a git install in the `Dockerfile`.
   `ROBOCHATTO_SERVERS` entries — the old `CHATTO_LOGIN`/
   `CHATTO_PASSWORD` env vars no longer work.
 
-- **The 0.5.0a5 PyPI release has broken cross-file RPC stubs.**
-  `Bot.set_presence` (and ~35 other RPCs whose request message lives in
-  a different proto file than the service) raise `AttributeError` on
-  the 0.5.0a5 stubs. The fix (commit `adf83ba`, version 0.5.0a5.post1)
-  was still on a side branch when this upgrade landed, so the
-  Dockerfile pins `CHATTOLIB_REF=adf83ba` instead of `main`. Re-point
-  to `main` once the fix is merged upstream.
+- **The 0.5.0a5 PyPI release had broken cross-file RPC stubs — now fixed on
+  main (0.5.0b4).** `Bot.set_presence` (and ~35 other RPCs whose request
+  message lives in a different proto file than the service) raised
+  `AttributeError` on the 0.5.0a5 stubs. The original fix (commit `adf83ba`,
+  version 0.5.0a5.post1) was on a side branch, so the Dockerfile once pinned
+  `CHATTOLIB_REF=adf83ba` rather than `main`. As of 0.5.0b4 the cross-file
+  regression test is in main and passes, so `main` is safe to pin again — the
+  Dockerfile now pins the b4 tip commit (`CHATTOLIB_REF=f26e375`) for
+  reproducible builds.
 
 - **The RoboChatto bot key is not in this repo.** For the live smoke
   test ask the user for the key, and make sure the local

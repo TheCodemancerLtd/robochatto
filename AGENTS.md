@@ -112,10 +112,14 @@ isn't already derivable from the code or git history.
   **required**. Removing it passes locally but crashes the container on
   import with `NameError: name 'ThreadSafeDB' is not defined`.
 
-- **Realtime events are invalidation-first.** Every event carries only IDs;
-  the handler round-trips through `client.get_message(...)` and
-  `client.get_user(user_id=...)` to hydrate. Do not read message body or
-  actor login off the event itself.
+- **Realtime events: the Bot framework hands you a hydrated `BotMessageEvent`.**
+  Since chattolib 0.5, `bot.on("message", ...)` gets a `BotMessageEvent` whose
+  `.message` is a full `Message` (body, id, room_id, actor_id, ...), so read
+  those straight off the event. The event does *not* carry the actor's
+  **login** — only the actor's `id` — so resolve it with
+  `client.get_room_member(room_id, user_id)` (the old
+  `client.get_user(user_id=...)` was removed in 0.5). Cache the id→login
+  mapping; don't re-fetch on every event.
 
 - **Presence has no explicit OFFLINE.** chattolib's `update_presence`
   rejects `OFFLINE`; the bot just stops refreshing and the server times
