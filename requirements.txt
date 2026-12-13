@@ -1,2 +1,2 @@
-chattolib[realtime]>=0.5.0b4
+chattolib[realtime]>=0.6.1
 httpx>=0.27
